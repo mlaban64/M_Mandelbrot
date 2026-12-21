@@ -9,7 +9,9 @@ used by the M_GraphiX library (`gfxlib_win11.c` / `gfxlib_win11.h`).
 * **Graphics:** Xlib (`gfxlib.c`) replaced by `gfxlib_win11.c`, which draws
   into an off-screen 32-bpp DIB and blits it to a native Win32 window.
   `gfxlib_blit_rgb()` was added so rendered image blocks can be copied
-  directly into the back buffer without per-pixel drawing calls.
+  directly into the back buffer without per-pixel drawing calls; it accepts
+  the source row stride so sub-rectangles of the full frame buffer can be
+  blitted directly.
 * **Threads:** `pthread_create` / `pthread_join` replaced by a persistent
   Win32 worker thread pool.  Workers claim tiles from a shared atomic queue,
   write into a private framebuffer, and can be cancelled promptly when a new
@@ -25,12 +27,14 @@ used by the M_GraphiX library (`gfxlib_win11.c` / `gfxlib_win11.h`).
   a pixel, not the arithmetic, rounding, coordinates, iteration count or
   colour mapping, so the final image is bit-for-bit unchanged.  Completed
   tiles are copied to the window while rendering continues.
-* **Preview rendering:** each image is first rendered as a coarse 8×8
-  subsampled preview with an iteration cap of 200.  When the view fits
-  safely in double precision, the preview uses a fast double-precision
-  escape-time path; otherwise it falls back to MPFR.  The final image is
-  always rendered at full resolution with the full `MAX_ITER` and MPFR
-  arithmetic.
+* **Adaptive multi-level preview:** each image is first rendered as a very
+  coarse 16×16 block preview with an iteration cap of 200.  A second preview
+  pass then refines only coarse tiles containing colour/iteration transitions
+  down to 8×8 blocks; flat interior and exterior regions stay at 16×16.  When
+  the view fits safely in double precision, the preview uses a fast
+  double-precision escape-time path; otherwise it falls back to MPFR.  The
+  final image is always rendered at full resolution with the full `MAX_ITER`
+  and MPFR arithmetic.
 * **Interior tests:** the preview and final paths use fast main-cardioid and
   period-2 bulb tests to colour interior points black without iterating
   them.
