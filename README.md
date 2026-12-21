@@ -4,6 +4,23 @@ This is the Windows port of the original Linux/X11/pthreads version of
 M_Mandelbrot.  The graphics layer is the same Win32/GDI implementation
 used by the M_GraphiX library (`gfxlib_win11.c` / `gfxlib_win11.h`).
 
+## Recent changes
+
+* **Interactive iteration controls:** added `+` and `-` to add or subtract
+  100 from `MAX_ITER` (clamped to a minimum of 100) and restart rendering.
+* **Palette randomization without recalculation:** pressing `r` generates a
+  new random palette and redraws the cached image from stored palette indices.
+* **Faster preview and final rendering:** added a persistent Win32 worker
+  pool, direct framebuffer blitting, event-cancellable passes, cardioid and
+  period-2 bulb interior tests, and a double-precision preview fast path.
+* **Exact tiled final rendering:** the MPFR final pass now distributes 32×32
+  pixel tiles dynamically across the worker pool while preserving the exact
+  arithmetic and final image.
+* **Adaptive multi-level preview:** previews now start at 16×16 blocks and
+  refine only tiles with colour/iteration transitions down to 8×8 blocks.
+* **Stride-aware tile blits:** `gfxlib_blit_rgb()` now takes a source row
+  stride so sub-rectangles of the full frame buffer blit correctly.
+
 ## What changed
 
 * **Graphics:** Xlib (`gfxlib.c`) replaced by `gfxlib_win11.c`, which draws
@@ -169,3 +186,10 @@ bits and is raised automatically as the pixel spacing shrinks, so there is no
 fixed zoom limit.  Deep zooms are slower: the precision (and therefore the
 arithmetic cost) grows with the zoom depth, and the maximum iteration count
 should be increased as well.
+
+## AI-assisted development disclaimer
+
+Part of this code has been generated or modified through AI-assisted software
+development using OpenCode and the DeepSeek V4.1 Flash 1214 Free model.
+The resulting changes were reviewed, built, and tested, but no warranty is
+made regarding their completeness or fitness for any particular purpose.
