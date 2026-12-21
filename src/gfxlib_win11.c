@@ -625,13 +625,14 @@ gfxlib_setpixel (int x, int y)
 
 void
 gfxlib_blit_rgb (int x, int y, int width, int height,
-                 const unsigned int *pixels)
+                 const unsigned int *pixels, int source_stride)
 {
   int sx0, sy0, sx1, sy1;
   int dx, dy, row;
 
   if (!gfxlib_ready || gfxlib_memdc == NULL || gfxlib_pixels == NULL
-      || pixels == NULL || width <= 0 || height <= 0)
+      || pixels == NULL || width <= 0 || height <= 0
+      || source_stride < width)
     return;
 
   sx0 = 0;
@@ -661,7 +662,8 @@ gfxlib_blit_rgb (int x, int y, int width, int height,
   for (row = 0; row < sy1 - sy0; row++)
     {
       const unsigned int *src
-          = pixels + (size_t) (sy0 + row) * (size_t) width + (size_t) sx0;
+          = pixels + (size_t) (sy0 + row) * (size_t) source_stride
+            + (size_t) sx0;
       unsigned char *dst
           = gfxlib_pixels
             + (size_t) (dy + row) * (size_t) gfxlib_width * 4

@@ -39,9 +39,10 @@ void gfxlib_setpixel (int x, int y);
 
 /* Copy a packed 32-bit image block into the back buffer at (x,y).
    The pixel format is the DIB layout: low byte blue, then green, red,
-   and the high byte ignored (0xFFRRGGBB as a 32-bit value). */
+   and the high byte ignored (0xFFRRGGBB as a 32-bit value).  source_stride
+   is the distance in pixels between consecutive rows of pixels. */
 void gfxlib_blit_rgb (int x, int y, int width, int height,
-                      const unsigned int *pixels);
+                      const unsigned int *pixels, int source_stride);
 
 /* Draw a line in the current foreground color */
 void gfxlib_drawline (int x1, int y1, int x2, int y2);

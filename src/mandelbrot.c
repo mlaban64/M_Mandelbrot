@@ -521,7 +521,8 @@ flush_completed_tiles (render_job *job, int force_all)
         {
           gfxlib_blit_rgb (x0, y0, x1 - x0, y1 - y0,
                            frame_buffer + (size_t) y0 * (size_t) XRES
-                               + (size_t) x0);
+                               + (size_t) x0,
+                           XRES);
           any = 1;
         }
       job->flushed[i] = 1;
@@ -919,7 +920,7 @@ redraw_mandelbrot (void)
       frame_buffer[i] = (index < PAL_RES) ? palette[index] : BLACK_COLOR;
     }
 
-  gfxlib_blit_rgb (0, 0, XRES, YRES, frame_buffer);
+  gfxlib_blit_rgb (0, 0, XRES, YRES, frame_buffer, XRES);
   gfxlib_flushwindow ();
   return 0;
 }
