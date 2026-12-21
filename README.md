@@ -11,13 +11,20 @@ used by the M_GraphiX library (`gfxlib_win11.c` / `gfxlib_win11.h`).
   `gfxlib_blit_rgb()` was added so rendered image blocks can be copied
   directly into the back buffer without per-pixel drawing calls.
 * **Threads:** `pthread_create` / `pthread_join` replaced by a persistent
-  Win32 worker thread pool.  Workers take rows/blocks from a shared job queue,
+  Win32 worker thread pool.  Workers claim tiles from a shared atomic queue,
   write into a private framebuffer, and can be cancelled promptly when a new
-  input event arrives.
+  input event arrives.  The main thread copies completed tiles to the window
+  as they finish, so progress is visible before a whole pass has completed.
 * **Timing:** `gettimeofday` replaced by `QueryPerformanceCounter`.
 * **Worker rows fixed:** the previous threaded version passed `Py = iy` for
   all four threads, so every thread drew the same row.  Each thread now
-  draws its own row (or block row).
+  draws its own tile.
+* **Exact tiled final rendering:** the final MPFR pass is split into 32×32
+  pixel tiles traded through the shared queue for better load balancing near
+  the fractal boundary.  Tile scheduling changes only which worker computes
+  a pixel, not the arithmetic, rounding, coordinates, iteration count or
+  colour mapping, so the final image is bit-for-bit unchanged.  Completed
+  tiles are copied to the window while rendering continues.
 * **Preview rendering:** each image is first rendered as a coarse 8×8
   subsampled preview with an iteration cap of 200.  When the view fits
   safely in double precision, the preview uses a fast double-precision
