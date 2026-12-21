@@ -1,0 +1,22 @@
+name = "m_mandelbrot"
+description = "Mandelbrot Image Generator"
+version = "0.1.0-dev"
+
+authors = ["Marinko Laban"]
+maintainers = ["Marinko Laban <mlaban@xs4all.nl>"]
+maintainers-logins = ["mlaban64"]
+licenses = "GPL-3.0-or-later"
+website = ""
+tags = []
+
+executables = ["M_Mandelbrot"]
+
+#  `alr build` uses the development profile (no optimisation switches);
+#  `alr build --release` selects the Release profile defined in the project
+#  file.  The actual C optimisation switches live in m_mandelbrot.gpr because
+#  Alire's [build-switches] table only drives Ada compiler switches.
+#
+#  The MPFR/GMP static libraries are located through the MPFR_PREFIX external
+#  variable in m_mandelbrot.gpr (default: D:/Apps/msys64/mingw64).
+[build-profiles]
+m_mandelbrot = "development"

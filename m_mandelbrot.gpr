@@ -1,0 +1,98 @@
+with "config/m_mandelbrot_config.gpr";
+
+project M_Mandelbrot is
+
+   for Source_Dirs use ("src");
+   for Object_Dir use "obj";
+   for Exec_Dir use "bin";
+   for Main use ("main.c");
+   for Languages use ("C");
+   for Source_Files use (
+      "gfxlib_win11.c", "gfxlib_win11.h",
+      "app_config.c", "app_config.h",
+      "coordinates.c", "coordinates.h",
+      "palette.c", "palette.h",
+      "timing.c", "timing.h",
+      "console.c", "console.h",
+      "mandelbrot.c", "mandelbrot.h",
+      "params_file.c", "params_file.h",
+      "main.c"
+   );
+
+   --  MPFR/GMP location.  This machine has them in MSYS2 (mingw64); override
+   --  with e.g.  gprbuild -XMPFR_PREFIX=C:/somewhere/mingw64
+   Mpfr_Prefix := external ("MPFR_PREFIX", "D:/Apps/msys64/mingw64");
+   Mpfr_Include := ("-I" & Mpfr_Prefix & "/include");
+   Mpfr_Libs := (Mpfr_Prefix & "/lib/libmpfr.a",
+                 Mpfr_Prefix & "/lib/libgmp.a");
+
+   --  Switches shared by all profiles.
+   Common_Switches := ("-Wall", "-Wextra") & Mpfr_Include;
+
+   --  Development: no optimisation, full debug information.
+   Development_Switches := Common_Switches & (
+      "-O0",
+      "-g",
+      "-fno-omit-frame-pointer"
+   );
+
+   --  Validation: light optimisation, full debug information.
+   Validation_Switches := Common_Switches & (
+      "-O1",
+      "-g",
+      "-fno-omit-frame-pointer"
+   );
+
+   --  Release: maximum optimisation for the build machine.
+   Release_Switches := Mpfr_Include & (
+      "-O3",                    -- aggressive optimisation
+      "-march=native",          -- use all instructions of the host CPU
+      "-mtune=native",          -- tune the scheduling for the host CPU
+      "-ffast-math",            -- relaxed IEEE math (no NaN handling needed)
+      "-funroll-loops",         -- unroll the Mandelbrot iteration loops
+      "-ftree-vectorize",       -- auto-vectorise pixel computations
+      "-fomit-frame-pointer",   -- free a register for the inner loop
+      "-ffunction-sections",    -- separate section per function ...
+      "-fdata-sections",        -- ... and per variable
+      "-flto",                  -- link-time optimisation
+      "-ffat-lto-objects",      -- keep native code in the archive used by gprbuild
+      "-DNDEBUG"                -- remove assert() calls
+   );
+
+   Common_Linker_Switches := ("-lgdi32", "-luser32", "-lkernel32", "-lm")
+                             & Mpfr_Libs;
+
+   --  Release linking: LTO and dead-section removal.
+   Release_Linker_Switches := Common_Linker_Switches & (
+      "-flto",
+      "-march=native",
+      "-Wl,-O1",
+      "-Wl,--gc-sections",
+      "-s"
+   );
+
+   package Compiler is
+      case M_Mandelbrot_Config.Build_Profile is
+         when "release" =>
+            for Switches ("c") use Release_Switches;
+         when "validation" =>
+            for Switches ("c") use Validation_Switches;
+         when "development" =>
+            for Switches ("c") use Development_Switches;
+      end case;
+   end Compiler;
+
+   package Builder is
+      for Executable ("main.c") use "M_Mandelbrot";
+   end Builder;
+
+   package Linker is
+      case M_Mandelbrot_Config.Build_Profile is
+         when "release" =>
+            for Switches ("c") use Release_Linker_Switches;
+         when "validation" | "development" =>
+            for Switches ("c") use Common_Linker_Switches;
+      end case;
+   end Linker;
+
+end M_Mandelbrot;

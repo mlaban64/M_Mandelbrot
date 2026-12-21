@@ -1,0 +1,133 @@
+# M_Mandelbrot — Windows port
+
+This is the Windows port of the original Linux/X11/pthreads version of
+M_Mandelbrot.  The graphics layer is the same Win32/GDI implementation
+used by the M_GraphiX library (`gfxlib_win11.c` / `gfxlib_win11.h`).
+
+## What changed
+
+* **Graphics:** Xlib (`gfxlib.c`) replaced by `gfxlib_win11.c`, which draws
+  into an off-screen 32-bpp DIB and blits it to a native Win32 window.
+* **Threads:** `pthread_create` / `pthread_join` replaced by Win32
+  `CreateThread` / `WaitForSingleObject`.
+* **Timing:** `gettimeofday` replaced by `QueryPerformanceCounter`.
+* **Thread safety:** `gfxlib_setcolor()` and `gfxlib_setpixel()` share a
+  global foreground color (just like the X11 GC), so the worker threads
+  call them inside one critical section.
+* **Worker rows fixed:** the previous threaded version passed `Py = iy` for
+  all four threads, so every thread drew the same row.  Each thread now
+  draws its own row (`iy + i`).
+* **Window close:** `gfxlib_window_open()` was added so that clicking the
+  window's close button exits the program instead of leaving the main loop
+  spinning.
+* The original Linux sources are preserved under
+  `src/backup/linux_threaded/`.
+
+## Build
+
+### With the GNAT project file (recommended if gprbuild is available)
+
+```sh
+alr build --release
+# or: alr build            (development profile)
+```
+
+The executable is written to `bin/M_Mandelbrot.exe`.
+
+The coordinate arithmetic uses MPFR and GMP.  The project file looks for
+their static libraries in `D:/Apps/msys64/mingw64`; override that with:
+
+```sh
+alr build --release -- -XMPFR_PREFIX=C:/path/to/mingw64
+```
+
+### With MinGW-w64 / MSYS2
+
+From an MSYS2 MinGW shell:
+
+```sh
+cd src
+make
+# or: make MPFR_PREFIX=C:/path/to/mingw64
+```
+
+Or directly:
+
+```sh
+gcc -O3 -Wall -I D:/Apps/msys64/mingw64/include \
+    -o M_Mandelbrot.exe main.c app_config.c coordinates.c palette.c \
+    timing.c console.c mandelbrot.c params_file.c gfxlib_win11.c \
+    D:/Apps/msys64/mingw64/lib/libmpfr.a \
+    D:/Apps/msys64/mingw64/lib/libgmp.a \
+    -lgdi32 -luser32 -lkernel32 -lm
+```
+
+The executable is written to `bin/M_Mandelbrot.exe` (the Makefile lives in
+`src/`, so it writes to `../bin/M_Mandelbrot.exe`).
+
+## Command-line options
+
+```text
+M_Mandelbrot.exe [--iterations <integer>] [--threads <integer>]
+                 [--paramfile [<filename>]]
+```
+
+* `--iterations <n>` — starting maximum iteration count (default `100`)
+* `--threads <n>` — number of worker threads (default `4`, maximum `2000`)
+* `--paramfile [<filename>]` — load a parameter file saved with the `s` key.
+  If no filename is given, `param.txt` is used.  If the name has no extension,
+  `.txt` is appended.
+* `--help` — print the usage summary
+
+For example:
+
+```sh
+M_Mandelbrot.exe --iterations 400 --threads 8
+M_Mandelbrot.exe --paramfile
+M_Mandelbrot.exe --paramfile myzoom
+```
+
+`--iterations` sets the initial `MAX_ITER`; the `d` and `h` keys still double
+and halve it at runtime.  Loading a parameter file restores the saved view,
+precision, iteration count and palette instead of generating a new palette.
+When `--paramfile` is used without a filename, `param.txt` is tried first; if
+it does not exist, the save default `params.txt` is tried as a convenience.
+
+## Run
+
+Start `bin/M_Mandelbrot.exe` from a console/terminal so the iteration statistics
+and the manual are visible.  The window title is `M_Mandelbrot`.
+
+Controls:
+
+* left mouse button — zoom in by 2 around the clicked point
+* right mouse button — zoom out by 2 around the clicked point
+* `1` `2` `3` `4` — zoom into the upper-right, upper-left, lower-left and
+  lower-right quadrants
+* `c` — zoom into the centre quadrant
+* `d` / `h` — double / halve the maximum iteration count
+* `i` — re-render with the current parameters
+* `m` — print the manual
+* `s` — save the current parameters and palette to `params.txt`
+* `q` — quit
+
+## Saved parameter file
+
+Pressing `s` writes `params.txt` in the current working directory.  It is a
+plain-text, line-oriented file containing:
+
+* image dimensions (`xres`, `yres`)
+* the view (`Xmin`, `Xmax`, `Ymin`, `Ymax`, `Xrange`, `Yrange`)
+* the MPFR `precision` in bits
+* `max_iter`
+* `palette_res` followed by 256 `r g b` palette entries
+
+The MPFR values are written with enough significant digits to round-trip at the
+saved precision, so the file contains everything needed to regenerate the same
+image later.
+
+The iteration statistics show the current MPFR precision.  It starts at 128
+bits and is raised automatically as the pixel spacing shrinks, so there is no
+fixed zoom limit.  Deep zooms are slower: the precision (and therefore the
+arithmetic cost) grows with the zoom depth, and the maximum iteration count
+should be increased as well.
