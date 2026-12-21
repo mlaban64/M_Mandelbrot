@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <windows.h>
 
 #include "app_config.h"
@@ -184,6 +185,7 @@ main (int argc, char *argv[])
     }
 
   /* Set all starting parameters */
+  srand ((unsigned int) time (NULL));
   init_coordinates ();
   init_timing ();
 
@@ -351,6 +353,14 @@ main (int argc, char *argv[])
             MAX_ITER = 100;
           printf ("Subtracting 100 from MAX_ITER: %d\n", MAX_ITER);
           render_needed = 1; /* start new loop */
+        }
+      if (c == RANDOMIZE_PALETTE)
+        {
+          printf ("Randomizing color palette and redrawing the image\n");
+          initialize_palette_random_03 ();
+          if (redraw_mandelbrot () != 0)
+            render_needed = 1; /* image incomplete; render it again */
+          fflush (stdout);
         }
       if (c == UR_QUADRANT)
         {

@@ -28,6 +28,7 @@ extern int DOUBLE_ITER;
 extern int HALF_ITER;
 extern int PLUS100_ITER;
 extern int MINUS100_ITER;
+extern int RANDOMIZE_PALETTE;
 extern int UR_QUADRANT;
 extern int UL_QUADRANT;
 extern int LL_QUADRANT;

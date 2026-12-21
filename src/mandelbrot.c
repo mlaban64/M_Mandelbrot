@@ -21,6 +21,7 @@
 #define DOUBLE_SAFE_BITS 45
 
 #define BLACK_COLOR 0xFF000000u
+#define INDEX_BLACK 0xFFFFu
 
 typedef struct render_job
 {
@@ -52,6 +53,8 @@ typedef struct worker
 } worker;
 
 static unsigned int *frame_buffer = NULL;
+static unsigned short *index_buffer = NULL;
+static int frame_valid = 0;
 
 static CRITICAL_SECTION pool_lock;
 static CONDITION_VARIABLE pool_cv;
@@ -71,16 +74,13 @@ static void process_job (render_job *job, worker_ctx *ctx);
 /* ------------------------------------------------------------------ */
 
 static unsigned int
-packed_color (int iter, int iter_limit)
+packed_color_from_index (unsigned short index)
 {
-  int col;
-
-  if (iter == iter_limit)
+  if (index >= PAL_RES)
     return BLACK_COLOR;
 
-  col = iter % PAL_RES;
-  return 0xFF000000u | ((unsigned int) RGB[col][0] << 16)
-         | ((unsigned int) RGB[col][1] << 8) | (unsigned int) RGB[col][2];
+  return 0xFF000000u | ((unsigned int) RGB[index][0] << 16)
+         | ((unsigned int) RGB[index][1] << 8) | (unsigned int) RGB[index][2];
 }
 
 static int
@@ -104,7 +104,8 @@ inside_cardioid_bulb_double (double cx, double cy)
 }
 
 static void
-fill_block (int x0, int y0, int block_size, unsigned int color)
+fill_block (int x0, int y0, int block_size, unsigned short index,
+            unsigned int color)
 {
   int x1 = x0 + block_size;
   int y1 = y0 + block_size;
@@ -118,9 +119,13 @@ fill_block (int x0, int y0, int block_size, unsigned int color)
   for (y = y0; y < y1; y++)
     {
       unsigned int *row = frame_buffer + (size_t) y * (size_t) XRES;
+      unsigned short *irow = index_buffer + (size_t) y * (size_t) XRES;
 
       for (x = x0; x < x1; x++)
-        row[x] = color;
+        {
+          row[x] = color;
+          irow[x] = index;
+        }
     }
 }
 
@@ -205,14 +210,14 @@ inside_cardioid_bulb_mpfr (worker_ctx *ctx, const mpfr_t cx, const mpfr_t cy)
 /* Pixel iteration                                                    */
 /* ------------------------------------------------------------------ */
 
-static unsigned int
+static unsigned short
 run_double_pixel (render_job *job, double cx, double cy)
 {
   double x, y, x2, y2;
   int iter = 0;
 
   if (job->check_interior && inside_cardioid_bulb_double (cx, cy))
-    return BLACK_COLOR;
+    return INDEX_BLACK;
 
   /* Same iteration/colour convention as the original MPFR renderer. */
   x = cx;
@@ -234,17 +239,19 @@ run_double_pixel (render_job *job, double cx, double cy)
       y2 = y * y;
     }
 
-  return packed_color (iter, job->iter_limit);
+  if (iter == job->iter_limit)
+    return INDEX_BLACK;
+  return (unsigned short) (iter % PAL_RES);
 }
 
-static unsigned int
+static unsigned short
 run_mpfr_pixel (render_job *job, worker_ctx *ctx, const mpfr_t cx,
                 const mpfr_t cy)
 {
   int iter = 0;
 
   if (job->check_interior && inside_cardioid_bulb_mpfr (ctx, cx, cy))
-    return BLACK_COLOR;
+    return INDEX_BLACK;
 
   mpfr_set (ctx->zx, cx, MPFR_RNDN);
   mpfr_set (ctx->zy, cy, MPFR_RNDN);
@@ -255,7 +262,7 @@ run_mpfr_pixel (render_job *job, worker_ctx *ctx, const mpfr_t cx,
   while (mpfr_cmp_ui (ctx->sum, 4) < 0)
     {
       if (job->cancel)
-        return BLACK_COLOR;
+        return INDEX_BLACK;
 
       mpfr_sub (ctx->ozx, ctx->zxsq, ctx->zysq, MPFR_RNDN);
       mpfr_add (ctx->ozx, ctx->ozx, cx, MPFR_RNDN);
@@ -274,7 +281,9 @@ run_mpfr_pixel (render_job *job, worker_ctx *ctx, const mpfr_t cx,
       mpfr_add (ctx->sum, ctx->zxsq, ctx->zysq, MPFR_RNDN);
     }
 
-  return packed_color (iter, job->iter_limit);
+  if (iter == job->iter_limit)
+    return INDEX_BLACK;
+  return (unsigned short) (iter % PAL_RES);
 }
 
 /* ------------------------------------------------------------------ */
@@ -295,6 +304,7 @@ process_block_row_double (render_job *job, int brow)
   for (bx = 0; bx < block_cols; bx++)
     {
       double cx;
+      unsigned short index;
       unsigned int color;
 
       if (job->cancel)
@@ -302,12 +312,18 @@ process_block_row_double (render_job *job, int brow)
 
       cx = job->xmin_d
            + ((double) (bx * block_size) + half) * job->xstep_d;
-      color = run_double_pixel (job, cx, cy);
+      index = run_double_pixel (job, cx, cy);
+      color = packed_color_from_index (index);
 
       if (block_size == 1)
-        frame_buffer[(size_t) y0 * (size_t) XRES + (size_t) bx] = color;
+        {
+          size_t pos = (size_t) y0 * (size_t) XRES + (size_t) bx;
+
+          frame_buffer[pos] = color;
+          index_buffer[pos] = index;
+        }
       else
-        fill_block (bx * block_size, y0, block_size, color);
+        fill_block (bx * block_size, y0, block_size, index, color);
     }
 }
 
@@ -335,19 +351,27 @@ process_block_row_mpfr (render_job *job, worker_ctx *ctx, int brow)
 
   for (bx = 0; bx < block_cols; bx++)
     {
+      unsigned short index;
       unsigned int color;
 
       if (job->cancel)
         return;
 
-      color = run_mpfr_pixel (job, ctx, ctx->cx, ctx->cy);
+      index = run_mpfr_pixel (job, ctx, ctx->cx, ctx->cy);
       if (job->cancel)
         return;
 
+      color = packed_color_from_index (index);
+
       if (block_size == 1)
-        frame_buffer[(size_t) y0 * (size_t) XRES + (size_t) bx] = color;
+        {
+          size_t pos = (size_t) y0 * (size_t) XRES + (size_t) bx;
+
+          frame_buffer[pos] = color;
+          index_buffer[pos] = index;
+        }
       else
-        fill_block (bx * block_size, y0, block_size, color);
+        fill_block (bx * block_size, y0, block_size, index, color);
 
       mpfr_add (ctx->cx, ctx->cx, ctx->stepb, MPFR_RNDN);
     }
@@ -535,6 +559,17 @@ init_mandelbrot (void)
   if (frame_buffer == NULL)
     return -1;
 
+  index_buffer = malloc ((size_t) XRES * (size_t) YRES
+                         * sizeof (*index_buffer));
+  if (index_buffer == NULL)
+    {
+      free (frame_buffer);
+      frame_buffer = NULL;
+      return -1;
+    }
+
+  frame_valid = 0;
+
   InitializeCriticalSection (&pool_lock);
   pool_lock_ready = 1;
   InitializeConditionVariable (&pool_cv);
@@ -612,6 +647,9 @@ cleanup_mandelbrot (void)
 
   free (frame_buffer);
   frame_buffer = NULL;
+  free (index_buffer);
+  index_buffer = NULL;
+  frame_valid = 0;
 }
 
 int
@@ -629,7 +667,10 @@ render_mandelbrot (int preview)
   double xmin_d = 0.0, ymax_d = 0.0, xstep_d = 0.0, ystep_d = 0.0;
 
   if (preview)
-    iter_limit = (MAX_ITER < PREVIEW_MAX_ITER) ? MAX_ITER : PREVIEW_MAX_ITER;
+    {
+      iter_limit = (MAX_ITER < PREVIEW_MAX_ITER) ? MAX_ITER : PREVIEW_MAX_ITER;
+      frame_valid = 0;
+    }
   else
     iter_limit = MAX_ITER;
 
@@ -698,6 +739,36 @@ render_mandelbrot (int preview)
                          frame_buffer + (size_t) y0 * (size_t) XRES);
     }
 
+  gfxlib_flushwindow ();
+  if (!preview)
+    frame_valid = 1;
+  return 0;
+}
+
+int
+redraw_mandelbrot (void)
+{
+  unsigned int palette[PAL_RES];
+  size_t count;
+  size_t i;
+
+  if (!frame_valid || frame_buffer == NULL || index_buffer == NULL)
+    return 1;
+
+  for (i = 0; i < PAL_RES; i++)
+    palette[i] = 0xFF000000u | ((unsigned int) RGB[i][0] << 16)
+                 | ((unsigned int) RGB[i][1] << 8)
+                 | (unsigned int) RGB[i][2];
+
+  count = (size_t) XRES * (size_t) YRES;
+  for (i = 0; i < count; i++)
+    {
+      unsigned short index = index_buffer[i];
+
+      frame_buffer[i] = (index < PAL_RES) ? palette[index] : BLACK_COLOR;
+    }
+
+  gfxlib_blit_rgb (0, 0, XRES, YRES, frame_buffer);
   gfxlib_flushwindow ();
   return 0;
 }

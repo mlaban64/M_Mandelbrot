@@ -15,6 +15,7 @@ int DOUBLE_ITER = 'd';
 int HALF_ITER = 'h';
 int PLUS100_ITER = '+';
 int MINUS100_ITER = '-';
+int RANDOMIZE_PALETTE = 'r';
 int UR_QUADRANT = '1';
 int UL_QUADRANT = '2';
 int LL_QUADRANT = '3';

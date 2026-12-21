@@ -45,6 +45,8 @@ print_manual (void)
           "the iteration\n");
   printf ("press '-' to subtract 100 from the maximum number of iterations "
           "(minimum 100) and restart the iteration\n");
+  printf ("press 'r' to randomize the color palette and redraw the current "
+          "image without recalculating it\n");
   printf ("press '1' to zoom in on the upper-right quadrant of the screen\n");
   printf ("press '2' to zoom in on the upper-left quadrant of the screen\n");
   printf ("press '3' to zoom in on the lower-left quadrant of the screen\n");
