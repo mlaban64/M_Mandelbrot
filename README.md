@@ -8,15 +8,32 @@ used by the M_GraphiX library (`gfxlib_win11.c` / `gfxlib_win11.h`).
 
 * **Graphics:** Xlib (`gfxlib.c`) replaced by `gfxlib_win11.c`, which draws
   into an off-screen 32-bpp DIB and blits it to a native Win32 window.
-* **Threads:** `pthread_create` / `pthread_join` replaced by Win32
-  `CreateThread` / `WaitForSingleObject`.
+  `gfxlib_blit_rgb()` was added so rendered image blocks can be copied
+  directly into the back buffer without per-pixel drawing calls.
+* **Threads:** `pthread_create` / `pthread_join` replaced by a persistent
+  Win32 worker thread pool.  Workers take rows/blocks from a shared job queue,
+  write into a private framebuffer, and can be cancelled promptly when a new
+  input event arrives.
 * **Timing:** `gettimeofday` replaced by `QueryPerformanceCounter`.
-* **Thread safety:** `gfxlib_setcolor()` and `gfxlib_setpixel()` share a
-  global foreground color (just like the X11 GC), so the worker threads
-  call them inside one critical section.
 * **Worker rows fixed:** the previous threaded version passed `Py = iy` for
   all four threads, so every thread drew the same row.  Each thread now
-  draws its own row (`iy + i`).
+  draws its own row (or block row).
+* **Preview rendering:** each image is first rendered as a coarse 8×8
+  subsampled preview with an iteration cap of 200.  When the view fits
+  safely in double precision, the preview uses a fast double-precision
+  escape-time path; otherwise it falls back to MPFR.  The final image is
+  always rendered at full resolution with the full `MAX_ITER` and MPFR
+  arithmetic.
+* **Interior tests:** the preview and final paths use fast main-cardioid and
+  period-2 bulb tests to colour interior points black without iterating
+  them.
+* **Cached image / palette redraw:** the renderer stores a per-pixel palette
+  index alongside the RGB frame buffer.  Pressing `r` generates a new random
+  palette and redraws the cached image directly, without recalculating any
+  Mandelbrot iterations.
+* **Iteration controls:** the interactive commands `d`, `h`, `+` and `-`
+  double, halve, add 100 to, or subtract 100 from `MAX_ITER` and restart the
+  render.  `MAX_ITER` is clamped to a minimum of 100 when subtracting.
 * **Window close:** `gfxlib_window_open()` was added so that clicking the
   window's close button exits the program instead of leaving the main loop
   spinning.
@@ -87,8 +104,8 @@ M_Mandelbrot.exe --paramfile
 M_Mandelbrot.exe --paramfile myzoom
 ```
 
-`--iterations` sets the initial `MAX_ITER`; the `d` and `h` keys still double
-and halve it at runtime.  Loading a parameter file restores the saved view,
+`--iterations` sets the initial `MAX_ITER`; the `d`, `h`, `+` and `-` keys
+change it at runtime.  Loading a parameter file restores the saved view,
 precision, iteration count and palette instead of generating a new palette.
 When `--paramfile` is used without a filename, `param.txt` is tried first; if
 it does not exist, the save default `params.txt` is tried as a convenience.
@@ -106,10 +123,20 @@ Controls:
   lower-right quadrants
 * `c` — zoom into the centre quadrant
 * `d` / `h` — double / halve the maximum iteration count
+* `+` / `-` — add / subtract 100 to/from the maximum iteration count
+  (`-` stops at a minimum of 100)
 * `i` — re-render with the current parameters
+* `r` — generate a new random colour palette and redraw the current image
+  from the cached per-pixel palette indices without recalculating it
 * `m` — print the manual
 * `s` — save the current parameters and palette to `params.txt`
 * `q` — quit
+
+Pressing a zoom, iteration or re-iterate command while a render is in
+progress cancels that render and immediately starts a new preview/final pass.
+The `r` command normally redraws the already completed image instantly; if it
+is pressed while a render is still incomplete, the interrupted render restarts
+with the new palette.
 
 ## Saved parameter file
 
@@ -124,7 +151,7 @@ plain-text, line-oriented file containing:
 
 The MPFR values are written with enough significant digits to round-trip at the
 saved precision, so the file contains everything needed to regenerate the same
-image later.
+image later.  The saved palette reflects any palette randomized with `r`.
 
 The iteration statistics show the current MPFR precision.  It starts at 128
 bits and is raised automatically as the pixel spacing shrinks, so there is no
