@@ -11,26 +11,19 @@ used by the M_GraphiX library (`gfxlib_win11.c` / `gfxlib_win11.h`).
   `gfxlib_blit_rgb()` was added so rendered image blocks can be copied
   directly into the back buffer without per-pixel drawing calls.
 * **Threads:** `pthread_create` / `pthread_join` replaced by a persistent
-  Win32 worker thread pool.  Workers claim 32×32 pixel tiles (final) or sample
-  tiles (preview) from a shared atomic queue, write into a private
-  framebuffer, and can be cancelled promptly when a new input event arrives.
-  The main thread copies completed tiles to the window as they finish, so
-  progress is visible before the whole pass has completed.
+  Win32 worker thread pool.  Workers take rows/blocks from a shared job queue,
+  write into a private framebuffer, and can be cancelled promptly when a new
+  input event arrives.
 * **Timing:** `gettimeofday` replaced by `QueryPerformanceCounter`.
 * **Worker rows fixed:** the previous threaded version passed `Py = iy` for
   all four threads, so every thread drew the same row.  Each thread now
-  draws its own tile.
-* **Adaptive multi-level preview:** each image is first rendered as a very
-  coarse 32×32 block preview with an iteration cap of 200.  Coarse tiles
-  that contain colour/iteration transitions are then refined down to 8×8
-  blocks; flat interior and exterior regions stay at 32×32.  When the view
-  fits safely in double precision, the preview uses a fast double-precision
-  escape-time path; otherwise it falls back to MPFR.
-* **Exact final rendering:** the final image is always rendered at full
-  resolution with the full `MAX_ITER` and MPFR arithmetic.  Dynamic tile
-  scheduling only changes which worker computes each pixel, not the
-  arithmetic, rounding, iteration count or coordinate values, so the final
-  image is unchanged.
+  draws its own row (or block row).
+* **Preview rendering:** each image is first rendered as a coarse 8×8
+  subsampled preview with an iteration cap of 200.  When the view fits
+  safely in double precision, the preview uses a fast double-precision
+  escape-time path; otherwise it falls back to MPFR.  The final image is
+  always rendered at full resolution with the full `MAX_ITER` and MPFR
+  arithmetic.
 * **Interior tests:** the preview and final paths use fast main-cardioid and
   period-2 bulb tests to colour interior points black without iterating
   them.

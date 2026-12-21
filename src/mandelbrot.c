@@ -11,14 +11,10 @@
 #include <stddef.h>
 #include <stdlib.h>
 
-/* Preview uses a coarse 32x32 block pass first, then refines coarse tiles
-   that contain colour/iteration transitions down to 8x8 blocks. */
+/* Preview renders every PREVIEW_BLOCK x PREVIEW_BLOCK screen pixels with one
+   sample and limits the iteration count so the first image appears quickly. */
 #define PREVIEW_BLOCK 8
-#define PREVIEW_COARSE_BLOCK 32
 #define PREVIEW_MAX_ITER 200
-#define PREVIEW_EDGE_ITER_DIFF 4
-#define PREVIEW_TILE_CELLS 8
-#define FINAL_TILE_CELLS 32
 
 /* Maximum exponent difference between the coordinate magnitude and the pixel
    step for which a double-precision preview is considered safe. */
@@ -26,11 +22,6 @@
 
 #define BLACK_COLOR 0xFF000000u
 #define INDEX_BLACK 0xFFFFu
-
-typedef struct render_task
-{
-  int gx0, gy0, gx1, gy1; /* sample-cell rectangle: [gx0,gx1) x [gy0,gy1) */
-} render_task;
 
 typedef struct render_job
 {
@@ -40,29 +31,12 @@ typedef struct render_job
   int check_interior;
   mpfr_prec_t precision;
   double xmin_d, ymax_d, xstep_d, ystep_d;
-  int grid_w, grid_h;
-  const render_task *tasks;
-  int task_count;
-  volatile LONG *completed;
-  unsigned char *flushed;
-  volatile LONG next_task;
+  int unit_begin;
+  int unit_end;
+  volatile LONG next_unit;
   volatile LONG cancel;
   int workers_done;
-  mpfr_t *cx_table;
-  int *metric;
 } render_job;
-
-typedef struct pass_spec
-{
-  int block_size;
-  int iter_limit;
-  int use_double;
-  int check_interior;
-  int grid_w, grid_h;
-  const render_task *tasks;
-  int task_count;
-  int *metric;
-} pass_spec;
 
 typedef struct worker_ctx
 {
@@ -155,37 +129,6 @@ fill_block (int x0, int y0, int block_size, unsigned short index,
     }
 }
 
-static void
-store_cell (render_job *job, int gx, int gy, int iter_result)
-{
-  unsigned short index;
-  unsigned int color;
-
-  if (job->metric != NULL)
-    job->metric[(size_t) gy * (size_t) job->grid_w + (size_t) gx]
-        = iter_result;
-
-  if (iter_result < 0)
-    index = INDEX_BLACK;
-  else
-    index = (unsigned short) (iter_result % PAL_RES);
-
-  color = packed_color_from_index (index);
-
-  if (job->block_size == 1)
-    {
-      size_t pos = (size_t) gy * (size_t) XRES + (size_t) gx;
-
-      frame_buffer[pos] = color;
-      index_buffer[pos] = index;
-    }
-  else
-    {
-      fill_block (gx * job->block_size, gy * job->block_size,
-                  job->block_size, index, color);
-    }
-}
-
 /* ------------------------------------------------------------------ */
 /* MPFR worker context                                                */
 /* ------------------------------------------------------------------ */
@@ -267,15 +210,14 @@ inside_cardioid_bulb_mpfr (worker_ctx *ctx, const mpfr_t cx, const mpfr_t cy)
 /* Pixel iteration                                                    */
 /* ------------------------------------------------------------------ */
 
-/* Return the escaped iteration count, or -1 for interior / iteration limit. */
-static int
+static unsigned short
 run_double_pixel (render_job *job, double cx, double cy)
 {
   double x, y, x2, y2;
   int iter = 0;
 
   if (job->check_interior && inside_cardioid_bulb_double (cx, cy))
-    return -1;
+    return INDEX_BLACK;
 
   /* Same iteration/colour convention as the original MPFR renderer. */
   x = cx;
@@ -298,18 +240,18 @@ run_double_pixel (render_job *job, double cx, double cy)
     }
 
   if (iter == job->iter_limit)
-    return -1;
-  return iter;
+    return INDEX_BLACK;
+  return (unsigned short) (iter % PAL_RES);
 }
 
-static int
+static unsigned short
 run_mpfr_pixel (render_job *job, worker_ctx *ctx, const mpfr_t cx,
                 const mpfr_t cy)
 {
   int iter = 0;
 
   if (job->check_interior && inside_cardioid_bulb_mpfr (ctx, cx, cy))
-    return -1;
+    return INDEX_BLACK;
 
   mpfr_set (ctx->zx, cx, MPFR_RNDN);
   mpfr_set (ctx->zy, cy, MPFR_RNDN);
@@ -320,7 +262,7 @@ run_mpfr_pixel (render_job *job, worker_ctx *ctx, const mpfr_t cx,
   while (mpfr_cmp_ui (ctx->sum, 4) < 0)
     {
       if (job->cancel)
-        return -1;
+        return INDEX_BLACK;
 
       mpfr_sub (ctx->ozx, ctx->zxsq, ctx->zysq, MPFR_RNDN);
       mpfr_add (ctx->ozx, ctx->ozx, cx, MPFR_RNDN);
@@ -340,94 +282,99 @@ run_mpfr_pixel (render_job *job, worker_ctx *ctx, const mpfr_t cx,
     }
 
   if (iter == job->iter_limit)
-    return -1;
-  return iter;
+    return INDEX_BLACK;
+  return (unsigned short) (iter % PAL_RES);
 }
 
 /* ------------------------------------------------------------------ */
-/* Task rendering                                                     */
+/* Block-row rendering                                                */
 /* ------------------------------------------------------------------ */
 
 static void
-process_task_double (render_job *job, const render_task *task)
+process_block_row_double (render_job *job, int brow)
 {
   int block_size = job->block_size;
+  int y0 = brow * block_size;
+  int block_cols = (XRES + block_size - 1) / block_size;
   double half = 0.5 * (double) block_size;
-  int gy, gx;
+  double cy = job->ymax_d
+              - ((double) (brow * block_size) + half) * job->ystep_d;
+  int bx;
 
-  for (gy = task->gy0; gy < task->gy1; gy++)
+  for (bx = 0; bx < block_cols; bx++)
     {
-      double cy = job->ymax_d
-                  - ((double) (gy * block_size) + half) * job->ystep_d;
+      double cx;
+      unsigned short index;
+      unsigned int color;
 
       if (job->cancel)
         return;
 
-      for (gx = task->gx0; gx < task->gx1; gx++)
+      cx = job->xmin_d
+           + ((double) (bx * block_size) + half) * job->xstep_d;
+      index = run_double_pixel (job, cx, cy);
+      color = packed_color_from_index (index);
+
+      if (block_size == 1)
         {
-          double cx;
-          int result;
+          size_t pos = (size_t) y0 * (size_t) XRES + (size_t) bx;
 
-          if (job->cancel)
-            return;
-
-          cx = job->xmin_d
-               + ((double) (gx * block_size) + half) * job->xstep_d;
-          result = run_double_pixel (job, cx, cy);
-          if (job->cancel)
-            return;
-          store_cell (job, gx, gy, result);
+          frame_buffer[pos] = color;
+          index_buffer[pos] = index;
         }
+      else
+        fill_block (bx * block_size, y0, block_size, index, color);
     }
 }
 
 static void
-process_task_mpfr (render_job *job, worker_ctx *ctx,
-                   const render_task *task)
+process_block_row_mpfr (render_job *job, worker_ctx *ctx, int brow)
 {
   int block_size = job->block_size;
-  int gy, gx;
+  int y0 = brow * block_size;
+  int block_cols = (XRES + block_size - 1) / block_size;
+  int bx;
 
   ensure_worker_ctx (ctx, job->precision);
 
-  /* y block step, matching the original per-row calculation exactly. */
+  /* cy = Ymax - brow*B*ystep - (B/2)*ystep */
   mpfr_mul_ui (ctx->stepb, ystep, (unsigned long) block_size, MPFR_RNDN);
+  mpfr_mul_ui (ctx->t, ctx->stepb, (unsigned long) brow, MPFR_RNDN);
+  mpfr_sub (ctx->cy, Ymax, ctx->t, MPFR_RNDN);
+  mpfr_div_2ui (ctx->t, ctx->stepb, 1, MPFR_RNDN);
+  mpfr_sub (ctx->cy, ctx->cy, ctx->t, MPFR_RNDN);
 
-  for (gy = task->gy0; gy < task->gy1; gy++)
+  /* First block sample: cx = Xmin + (B/2)*xstep */
+  mpfr_mul_ui (ctx->stepb, xstep, (unsigned long) block_size, MPFR_RNDN);
+  mpfr_div_2ui (ctx->t, ctx->stepb, 1, MPFR_RNDN);
+  mpfr_add (ctx->cx, Xmin, ctx->t, MPFR_RNDN);
+
+  for (bx = 0; bx < block_cols; bx++)
     {
+      unsigned short index;
+      unsigned int color;
+
       if (job->cancel)
         return;
 
-      /* cy = Ymax - gy*B*ystep - (B/2)*ystep */
-      mpfr_mul_ui (ctx->t, ctx->stepb, (unsigned long) gy, MPFR_RNDN);
-      mpfr_sub (ctx->cy, Ymax, ctx->t, MPFR_RNDN);
-      mpfr_div_2ui (ctx->t, ctx->stepb, 1, MPFR_RNDN);
-      mpfr_sub (ctx->cy, ctx->cy, ctx->t, MPFR_RNDN);
+      index = run_mpfr_pixel (job, ctx, ctx->cx, ctx->cy);
+      if (job->cancel)
+        return;
 
-      for (gx = task->gx0; gx < task->gx1; gx++)
+      color = packed_color_from_index (index);
+
+      if (block_size == 1)
         {
-          int result;
+          size_t pos = (size_t) y0 * (size_t) XRES + (size_t) bx;
 
-          if (job->cancel)
-            return;
-
-          result = run_mpfr_pixel (job, ctx, job->cx_table[gx], ctx->cy);
-          if (job->cancel)
-            return;
-          store_cell (job, gx, gy, result);
+          frame_buffer[pos] = color;
+          index_buffer[pos] = index;
         }
+      else
+        fill_block (bx * block_size, y0, block_size, index, color);
+
+      mpfr_add (ctx->cx, ctx->cx, ctx->stepb, MPFR_RNDN);
     }
-}
-
-static void
-process_task (render_job *job, worker_ctx *ctx, int task_index)
-{
-  const render_task *task = &job->tasks[task_index];
-
-  if (job->use_double)
-    process_task_double (job, task);
-  else
-    process_task_mpfr (job, ctx, task);
 }
 
 static void
@@ -436,21 +383,20 @@ process_job (render_job *job, worker_ctx *ctx)
   for (;;)
     {
       LONG raw;
-      int task_index;
+      int unit;
 
       if (job->cancel)
         return;
 
-      raw = InterlockedIncrement (&job->next_task);
-      task_index = (int) raw - 1;
-      if (task_index >= job->task_count)
+      raw = InterlockedIncrement (&job->next_unit);
+      unit = (int) raw - 1;
+      if (unit >= job->unit_end)
         return;
 
-      process_task (job, ctx, task_index);
-      if (job->cancel)
-        return;
-
-      InterlockedExchange (&job->completed[task_index], 1);
+      if (job->use_double)
+        process_block_row_double (job, unit);
+      else
+        process_block_row_mpfr (job, ctx, unit);
     }
 }
 
@@ -508,48 +454,9 @@ launch_render_job (render_job *job)
   LeaveCriticalSection (&pool_lock);
 }
 
-static int
-flush_completed_tasks (render_job *job, int force_all)
-{
-  int i;
-  int any = 0;
-
-  for (i = 0; i < job->task_count; i++)
-    {
-      const render_task *task;
-      int x0, y0, x1, y1;
-
-      if (job->flushed[i])
-        continue;
-      if (!force_all && !job->completed[i])
-        continue;
-
-      task = &job->tasks[i];
-      x0 = task->gx0 * job->block_size;
-      y0 = task->gy0 * job->block_size;
-      x1 = task->gx1 * job->block_size;
-      y1 = task->gy1 * job->block_size;
-      if (x1 > XRES)
-        x1 = XRES;
-      if (y1 > YRES)
-        y1 = YRES;
-
-      if (x1 > x0 && y1 > y0)
-        {
-          gfxlib_blit_rgb (x0, y0, x1 - x0, y1 - y0,
-                           frame_buffer + (size_t) y0 * (size_t) XRES
-                               + (size_t) x0);
-          any = 1;
-        }
-      job->flushed[i] = 1;
-    }
-
-  return any;
-}
-
-/* Wait for the current job.  While waiting, copy completed tiles to the
-   window and check for input/window events so a render remains cancellable;
-   if an event arrives, ask the workers to stop and drain the job. */
+/* Wait for the current job.  While waiting, check for input/window events so
+   a slow batch remains cancellable; if an event arrives, ask the workers to
+   stop and drain the job before returning. */
 static int
 wait_render_job (render_job *job)
 {
@@ -566,8 +473,6 @@ wait_render_job (render_job *job)
           return 1;
         }
 
-      flush_completed_tasks (job, 0);
-
       if (!gfxlib_window_open ())
         {
           job->cancel = 1;
@@ -582,248 +487,6 @@ wait_render_job (render_job *job)
           return 1;
         }
     }
-}
-
-/* ------------------------------------------------------------------ */
-/* Coordinates, tables and task construction                          */
-/* ------------------------------------------------------------------ */
-
-static int
-build_cx_table (mpfr_t **table_out, int grid_w, int block_size,
-                mpfr_prec_t precision)
-{
-  mpfr_t stepb, half, cur;
-  mpfr_t *table;
-  int i;
-
-  table = malloc ((size_t) grid_w * sizeof (*table));
-  if (table == NULL)
-    return 0;
-
-  mpfr_init2 (stepb, precision);
-  mpfr_init2 (half, precision);
-  mpfr_init2 (cur, precision);
-
-  /* Same recurrence as the original per-row loop:
-     cx0 = Xmin + (B/2)*xstep, then cx += B*xstep per sample. */
-  mpfr_mul_ui (stepb, xstep, (unsigned long) block_size, MPFR_RNDN);
-  mpfr_div_2ui (half, stepb, 1, MPFR_RNDN);
-  mpfr_add (cur, Xmin, half, MPFR_RNDN);
-
-  for (i = 0; i < grid_w; i++)
-    {
-      mpfr_init2 (table[i], precision);
-      mpfr_set (table[i], cur, MPFR_RNDN);
-      mpfr_add (cur, cur, stepb, MPFR_RNDN);
-    }
-
-  mpfr_clear (stepb);
-  mpfr_clear (half);
-  mpfr_clear (cur);
-
-  *table_out = table;
-  return 1;
-}
-
-static void
-clear_cx_table (mpfr_t *table, int grid_w)
-{
-  int i;
-
-  if (table == NULL)
-    return;
-  for (i = 0; i < grid_w; i++)
-    mpfr_clear (table[i]);
-  free (table);
-}
-
-static render_task *
-build_grid_tasks (int grid_w, int grid_h, int tile_cells, int *count)
-{
-  int tiles_w = (grid_w + tile_cells - 1) / tile_cells;
-  int tiles_h = (grid_h + tile_cells - 1) / tile_cells;
-  int total = tiles_w * tiles_h;
-  render_task *tasks = malloc ((size_t) total * sizeof (*tasks));
-  int tx, ty;
-  int index = 0;
-
-  if (tasks == NULL)
-    return NULL;
-
-  for (ty = 0; ty < tiles_h; ty++)
-    {
-      for (tx = 0; tx < tiles_w; tx++)
-        {
-          int gx0 = tx * tile_cells;
-          int gy0 = ty * tile_cells;
-          int gx1 = gx0 + tile_cells;
-          int gy1 = gy0 + tile_cells;
-
-          if (gx1 > grid_w)
-            gx1 = grid_w;
-          if (gy1 > grid_h)
-            gy1 = grid_h;
-
-          tasks[index].gx0 = gx0;
-          tasks[index].gy0 = gy0;
-          tasks[index].gx1 = gx1;
-          tasks[index].gy1 = gy1;
-          index++;
-        }
-    }
-
-  *count = total;
-  return tasks;
-}
-
-static int
-run_render_pass (const pass_spec *spec)
-{
-  render_job job;
-  volatile LONG *completed = NULL;
-  unsigned char *flushed = NULL;
-  mpfr_t *cx_table = NULL;
-  double xmin_d = 0.0, ymax_d = 0.0, xstep_d = 0.0, ystep_d = 0.0;
-  int rc;
-
-  if (spec->task_count <= 0)
-    return 0;
-
-  if (!gfxlib_window_open ())
-    return 1;
-  if (gfxlib_checkevent_waiting () != 0)
-    return 1;
-
-  completed = (volatile LONG *) calloc ((size_t) spec->task_count,
-                                        sizeof (LONG));
-  flushed = calloc ((size_t) spec->task_count, 1);
-  if (completed == NULL || flushed == NULL)
-    {
-      free ((void *) completed);
-      free (flushed);
-      return 1;
-    }
-
-  if (!spec->use_double)
-    {
-      if (!build_cx_table (&cx_table, spec->grid_w, spec->block_size,
-                           current_precision))
-        {
-          free ((void *) completed);
-          free (flushed);
-          return 1;
-        }
-    }
-  else
-    {
-      xmin_d = mpfr_get_d (Xmin, MPFR_RNDN);
-      ymax_d = mpfr_get_d (Ymax, MPFR_RNDN);
-      xstep_d = mpfr_get_d (xstep, MPFR_RNDN);
-      ystep_d = mpfr_get_d (ystep, MPFR_RNDN);
-    }
-
-  job.block_size = spec->block_size;
-  job.iter_limit = spec->iter_limit;
-  job.use_double = spec->use_double;
-  job.check_interior = spec->check_interior;
-  job.precision = current_precision;
-  job.xmin_d = xmin_d;
-  job.ymax_d = ymax_d;
-  job.xstep_d = xstep_d;
-  job.ystep_d = ystep_d;
-  job.grid_w = spec->grid_w;
-  job.grid_h = spec->grid_h;
-  job.tasks = spec->tasks;
-  job.task_count = spec->task_count;
-  job.completed = completed;
-  job.flushed = flushed;
-  job.next_task = 0;
-  job.cancel = 0;
-  job.workers_done = 0;
-  job.cx_table = cx_table;
-  job.metric = spec->metric;
-
-  launch_render_job (&job);
-  rc = wait_render_job (&job);
-
-  if (rc == 0)
-    {
-      flush_completed_tasks (&job, 1);
-      gfxlib_flushwindow ();
-    }
-
-  clear_cx_table (cx_table, spec->grid_w);
-  free ((void *) completed);
-  free (flushed);
-  return rc;
-}
-
-/* ------------------------------------------------------------------ */
-/* Adaptive preview helpers                                           */
-/* ------------------------------------------------------------------ */
-
-static int
-coarse_cells_differ (int a, int b)
-{
-  if (a < 0 || b < 0)
-    return (a < 0) != (b < 0);
-
-  {
-    int diff = a - b;
-
-    if (diff < 0)
-      diff = -diff;
-    return diff > PREVIEW_EDGE_ITER_DIFF;
-  }
-}
-
-static unsigned char *
-find_edge_coarse_tiles (const int *metric, int grid_w, int grid_h,
-                        int tile_cells, int *out_tiles_w, int *out_tiles_h)
-{
-  int tiles_w = (grid_w + tile_cells - 1) / tile_cells;
-  int tiles_h = (grid_h + tile_cells - 1) / tile_cells;
-  unsigned char *edge = calloc ((size_t) tiles_w * (size_t) tiles_h, 1);
-  int gy, gx;
-
-  if (edge == NULL)
-    return NULL;
-
-  for (gy = 0; gy < grid_h; gy++)
-    {
-      for (gx = 0; gx < grid_w; gx++)
-        {
-          int m = metric[(size_t) gy * (size_t) grid_w + (size_t) gx];
-          int is_edge = 0;
-
-          if (gx + 1 < grid_w
-              && coarse_cells_differ (
-                  m, metric[(size_t) gy * (size_t) grid_w + (size_t) gx + 1]))
-            is_edge = 1;
-          if (gx > 0
-              && coarse_cells_differ (
-                  m, metric[(size_t) gy * (size_t) grid_w + (size_t) gx - 1]))
-            is_edge = 1;
-          if (gy + 1 < grid_h
-              && coarse_cells_differ (
-                  m,
-                  metric[(size_t) (gy + 1) * (size_t) grid_w + (size_t) gx]))
-            is_edge = 1;
-          if (gy > 0
-              && coarse_cells_differ (
-                  m,
-                  metric[(size_t) (gy - 1) * (size_t) grid_w + (size_t) gx]))
-            is_edge = 1;
-
-          if (is_edge)
-            edge[(size_t) (gy / tile_cells) * (size_t) tiles_w
-                 + (size_t) (gx / tile_cells)] = 1;
-        }
-    }
-
-  *out_tiles_w = tiles_w;
-  *out_tiles_h = tiles_h;
-  return edge;
 }
 
 /* ------------------------------------------------------------------ */
@@ -989,180 +652,97 @@ cleanup_mandelbrot (void)
   frame_valid = 0;
 }
 
-static int
-render_preview (int fits_double, int overlaps)
-{
-  int iter_limit = (MAX_ITER < PREVIEW_MAX_ITER) ? MAX_ITER : PREVIEW_MAX_ITER;
-  int use_double = fits_double;
-  int check_interior = use_double && overlaps;
-  int coarse_grid_w = (XRES + PREVIEW_COARSE_BLOCK - 1) / PREVIEW_COARSE_BLOCK;
-  int coarse_grid_h = (YRES + PREVIEW_COARSE_BLOCK - 1) / PREVIEW_COARSE_BLOCK;
-  int refine_grid_w = (XRES + PREVIEW_BLOCK - 1) / PREVIEW_BLOCK;
-  int refine_grid_h = (YRES + PREVIEW_BLOCK - 1) / PREVIEW_BLOCK;
-  int *coarse_metric = NULL;
-  render_task *coarse_tasks = NULL;
-  render_task *refine_tasks = NULL;
-  int coarse_task_count = 0;
-  int refine_task_count = 0;
-  int coarse_tiles_w = 0, coarse_tiles_h = 0;
-  unsigned char *edge_tiles = NULL;
-  int rc = 1;
-  pass_spec spec;
-
-  frame_valid = 0;
-
-  coarse_metric = malloc ((size_t) coarse_grid_w * (size_t) coarse_grid_h
-                          * sizeof (*coarse_metric));
-  if (coarse_metric == NULL)
-    return 1;
-
-  coarse_tasks = build_grid_tasks (coarse_grid_w, coarse_grid_h,
-                                   PREVIEW_TILE_CELLS, &coarse_task_count);
-  if (coarse_tasks == NULL)
-    goto done;
-
-  spec.block_size = PREVIEW_COARSE_BLOCK;
-  spec.iter_limit = iter_limit;
-  spec.use_double = use_double;
-  spec.check_interior = check_interior;
-  spec.grid_w = coarse_grid_w;
-  spec.grid_h = coarse_grid_h;
-  spec.tasks = coarse_tasks;
-  spec.task_count = coarse_task_count;
-  spec.metric = coarse_metric;
-
-  if (run_render_pass (&spec) != 0)
-    goto done;
-
-  edge_tiles = find_edge_coarse_tiles (coarse_metric, coarse_grid_w,
-                                       coarse_grid_h, PREVIEW_TILE_CELLS,
-                                       &coarse_tiles_w, &coarse_tiles_h);
-  if (edge_tiles == NULL)
-    goto done;
-
-  {
-    int tile_w = (refine_grid_w + PREVIEW_TILE_CELLS - 1) / PREVIEW_TILE_CELLS;
-    int tile_h = (refine_grid_h + PREVIEW_TILE_CELLS - 1) / PREVIEW_TILE_CELLS;
-    int max_refine_tasks = tile_w * tile_h;
-    int cells_per_coarse_tile = PREVIEW_COARSE_BLOCK / PREVIEW_BLOCK;
-    int coarse_tile_cells = PREVIEW_TILE_CELLS * cells_per_coarse_tile;
-    int tx, ty;
-
-    refine_tasks = malloc ((size_t) max_refine_tasks * sizeof (*refine_tasks));
-    if (refine_tasks == NULL)
-      goto done;
-
-    for (ty = 0; ty < coarse_tiles_h; ty++)
-      {
-        for (tx = 0; tx < coarse_tiles_w; tx++)
-          {
-            int gx_base, gy_base, gx_end, gy_end;
-            int sy, sx;
-
-            if (!edge_tiles[(size_t) ty * (size_t) coarse_tiles_w
-                            + (size_t) tx])
-              continue;
-
-            gx_base = tx * coarse_tile_cells;
-            gy_base = ty * coarse_tile_cells;
-            gx_end = gx_base + coarse_tile_cells;
-            gy_end = gy_base + coarse_tile_cells;
-            if (gx_end > refine_grid_w)
-              gx_end = refine_grid_w;
-            if (gy_end > refine_grid_h)
-              gy_end = refine_grid_h;
-
-            for (sy = gy_base; sy < gy_end; sy += PREVIEW_TILE_CELLS)
-              {
-                for (sx = gx_base; sx < gx_end; sx += PREVIEW_TILE_CELLS)
-                  {
-                    int x1 = sx + PREVIEW_TILE_CELLS;
-                    int y1 = sy + PREVIEW_TILE_CELLS;
-
-                    if (x1 > gx_end)
-                      x1 = gx_end;
-                    if (y1 > gy_end)
-                      y1 = gy_end;
-
-                    refine_tasks[refine_task_count].gx0 = sx;
-                    refine_tasks[refine_task_count].gy0 = sy;
-                    refine_tasks[refine_task_count].gx1 = x1;
-                    refine_tasks[refine_task_count].gy1 = y1;
-                    refine_task_count++;
-                  }
-              }
-          }
-      }
-  }
-
-  if (refine_task_count > 0)
-    {
-      spec.block_size = PREVIEW_BLOCK;
-      spec.iter_limit = iter_limit;
-      spec.use_double = use_double;
-      spec.check_interior = check_interior;
-      spec.grid_w = refine_grid_w;
-      spec.grid_h = refine_grid_h;
-      spec.tasks = refine_tasks;
-      spec.task_count = refine_task_count;
-      spec.metric = NULL;
-
-      if (run_render_pass (&spec) != 0)
-        goto done;
-    }
-
-  gfxlib_flushwindow ();
-  rc = 0;
-
-done:
-  free (edge_tiles);
-  free (refine_tasks);
-  free (coarse_tasks);
-  free (coarse_metric);
-  return rc;
-}
-
-static int
-render_final (int fits_double, int overlaps)
-{
-  render_task *tasks;
-  int task_count = 0;
-  pass_spec spec;
-  int rc;
-
-  tasks = build_grid_tasks (XRES, YRES, FINAL_TILE_CELLS, &task_count);
-  if (tasks == NULL)
-    return 1;
-
-  spec.block_size = 1;
-  spec.iter_limit = MAX_ITER;
-  spec.use_double = 0;
-  spec.check_interior = fits_double && overlaps;
-  spec.grid_w = XRES;
-  spec.grid_h = YRES;
-  spec.tasks = tasks;
-  spec.task_count = task_count;
-  spec.metric = NULL;
-
-  rc = run_render_pass (&spec);
-  free (tasks);
-  if (rc != 0)
-    return rc;
-
-  gfxlib_flushwindow ();
-  frame_valid = 1;
-  return 0;
-}
-
 int
 render_mandelbrot (int preview)
 {
-  int fits_double = coordinates_fit_double ();
-  int overlaps = view_overlaps_interior_bbox ();
+  int block_size = preview ? PREVIEW_BLOCK : 1;
+  int iter_limit;
+  int fits_double;
+  int use_double;
+  int overlaps;
+  int check_interior;
+  int block_rows;
+  int batch_block_rows;
+  int brow_start;
+  double xmin_d = 0.0, ymax_d = 0.0, xstep_d = 0.0, ystep_d = 0.0;
 
   if (preview)
-    return render_preview (fits_double, overlaps);
-  return render_final (fits_double, overlaps);
+    {
+      iter_limit = (MAX_ITER < PREVIEW_MAX_ITER) ? MAX_ITER : PREVIEW_MAX_ITER;
+      frame_valid = 0;
+    }
+  else
+    iter_limit = MAX_ITER;
+
+  fits_double = coordinates_fit_double ();
+  use_double = preview && fits_double;
+  overlaps = view_overlaps_interior_bbox ();
+
+  if (use_double)
+    check_interior = overlaps;
+  else if (!preview && fits_double)
+    check_interior = overlaps;
+  else
+    check_interior = 0;
+
+  if (use_double)
+    {
+      xmin_d = mpfr_get_d (Xmin, MPFR_RNDN);
+      ymax_d = mpfr_get_d (Ymax, MPFR_RNDN);
+      xstep_d = mpfr_get_d (xstep, MPFR_RNDN);
+      ystep_d = mpfr_get_d (ystep, MPFR_RNDN);
+    }
+
+  block_rows = (YRES + block_size - 1) / block_size;
+  batch_block_rows = preview ? 8 : 4;
+
+  for (brow_start = 0; brow_start < block_rows;
+       brow_start += batch_block_rows)
+    {
+      render_job job;
+      int brow_end = brow_start + batch_block_rows;
+      int y0, y1;
+
+      if (brow_end > block_rows)
+        brow_end = block_rows;
+
+      if (!gfxlib_window_open ())
+        return 1;
+      if (gfxlib_checkevent_waiting () != 0)
+        return 1;
+
+      job.block_size = block_size;
+      job.iter_limit = iter_limit;
+      job.use_double = use_double;
+      job.check_interior = check_interior;
+      job.precision = current_precision;
+      job.xmin_d = xmin_d;
+      job.ymax_d = ymax_d;
+      job.xstep_d = xstep_d;
+      job.ystep_d = ystep_d;
+      job.unit_begin = brow_start;
+      job.unit_end = brow_end;
+      job.next_unit = brow_start;
+      job.cancel = 0;
+      job.workers_done = 0;
+
+      launch_render_job (&job);
+      if (wait_render_job (&job))
+        return 1;
+
+      y0 = brow_start * block_size;
+      y1 = brow_end * block_size;
+      if (y1 > YRES)
+        y1 = YRES;
+      if (y1 > y0)
+        gfxlib_blit_rgb (0, y0, XRES, y1 - y0,
+                         frame_buffer + (size_t) y0 * (size_t) XRES);
+    }
+
+  gfxlib_flushwindow ();
+  if (!preview)
+    frame_valid = 1;
+  return 0;
 }
 
 int
