@@ -11,9 +11,9 @@
 #include <stddef.h>
 #include <stdlib.h>
 
-/* Final preview block size and iteration cap. */
+/* Preview block size.  Previews use the current MAX_ITER so their colours
+   and black regions stay consistent with the exact final render. */
 #define PREVIEW_BLOCK 8
-#define PREVIEW_MAX_ITER 200
 
 /* Adaptive preview: a very coarse first pass followed by refinement of tiles
    that contain colour/iteration transitions down to PREVIEW_BLOCK blocks. */
@@ -933,7 +933,7 @@ build_refine_tasks (const int *metric, int coarse_grid_w, int coarse_grid_h,
 static int
 render_preview (int fits_double, int overlaps)
 {
-  int iter_limit = (MAX_ITER < PREVIEW_MAX_ITER) ? MAX_ITER : PREVIEW_MAX_ITER;
+  int iter_limit = MAX_ITER;
   int use_double = fits_double;
   int check_interior = use_double && overlaps;
   int coarse_grid_w = (XRES + PREVIEW_COARSE_BLOCK - 1) / PREVIEW_COARSE_BLOCK;

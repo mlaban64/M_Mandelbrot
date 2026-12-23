@@ -146,13 +146,14 @@ The console prints the current coordinates, ranges, MPFR precision,
   the palette indices allows the image to be recoloured later without
   repeating any Mandelbrot iterations.
 - **Adaptive two-level preview.** A preview pass first renders coarse 16 × 16
-  pixel blocks with an iteration cap of `min(MAX_ITER, 200)`. It records an
-  iteration/escape metric for every block. A second pass refines only regions
-  containing colour or iteration transitions down to 8 × 8 pixel blocks; flat
-  interior and exterior areas remain coarse. When the coordinate range fits
-  safely in double precision, the preview uses a fast `double` escape-time
-  path; otherwise it falls back to MPFR. Quick cardioid and period-2 bulb
-  tests classify interior points without iterating them.
+  pixel blocks using the current `MAX_ITER`, so preview colours and black
+  regions match the final render. It records an iteration/escape metric for
+  every block. A second pass refines only regions containing colour or
+  iteration transitions down to 8 × 8 pixel blocks; flat interior and
+  exterior areas remain coarse. When the coordinate range fits safely in
+  double precision, the preview uses a fast `double` escape-time path;
+  otherwise it falls back to MPFR. Quick cardioid and period-2 bulb tests
+  classify interior points without iterating them.
 - **Exact final rendering.** The final pass always renders every pixel at
   full resolution with MPFR arithmetic and the full `MAX_ITER`. It divides the
   image into 32 × 32 pixel tiles distributed dynamically across the worker

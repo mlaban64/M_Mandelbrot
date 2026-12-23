@@ -26,7 +26,7 @@ follows the GPL-3.0-or-later license model; see `LICENSE.md` for details.
   directly into the window while rendering continues. Incoming mouse or
   keyboard input and window-close events cancel the active pass promptly.
 - **Adaptive two-level preview.** Previews first render coarse 16 × 16 pixel
-  blocks with an iteration cap of 200, then refine only tiles that contain
+  blocks using the current `MAX_ITER`, then refine only tiles that contain
   colour or iteration transitions down to 8 × 8 pixel blocks. Flat interior
   and exterior regions stay coarse. A double-precision fast path is used when
   the view fits safely in double precision, with an MPFR fallback otherwise.
@@ -56,6 +56,11 @@ follows the GPL-3.0-or-later license model; see `LICENSE.md` for details.
 
 ### Fixed
 
+- **Preview iteration consistency.** The preview pass now uses the current
+  `MAX_ITER` instead of a hard-coded 200-iteration cap. Increasing the
+  iteration count no longer leaves high-iteration regions black in the
+  preview while the final image colours them, keeping previews in sync with
+  the rendered image near the Mandelbrot-set border.
 - Corrected tiled blits to pass the framebuffer row stride, fixing sub-tile and
   sub-rectangle copies.
 - Corrected worker rendering so each worker computes its own tile rather than
